@@ -1,19 +1,17 @@
-import { ROUTES } from "../constants/routes";
+import { ROLES, ROUTES } from "../constants/routes";
 
-export function getRoleDashboardRoute(
-  role
-) {
-  switch (role) {
-    case "user":
-      return ROUTES.USER.DASHBOARD;
+export function normalizeRole(role) {
+  return String(role || ROLES.USER).toLowerCase();
+}
 
-    case "mechanic":
+export function getRoleDashboardRoute(role) {
+  switch (normalizeRole(role)) {
+    case ROLES.MECHANIC:
       return ROUTES.MECHANIC.DASHBOARD;
-
-    case "admin":
+    case ROLES.ADMIN:
       return ROUTES.ADMIN.DASHBOARD;
-
+    case ROLES.USER:
     default:
-      return ROUTES.PUBLIC.LOGIN;
+      return ROUTES.USER.DASHBOARD;
   }
 }

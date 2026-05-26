@@ -1,326 +1,148 @@
+import { Clock3, PhoneCall, ShieldCheck, Star, Wrench } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 
-import apiClient from "../../services/api-client";
-
-import BottomNav from "../../components/ui/BottomNav";
-import PageHeader from "../../components/ui/PageHeader";
-import Card from "../../components/ui/Card";
 import Button from "../../components/ui/Button";
-import Loader from "../../components/ui/Loader";
-import EmptyState from "../../components/ui/EmptyState";
-import Badge from "../../components/ui/Badge";
+import Card from "../../components/ui/Card";
+import MapPanel from "../../components/ui/MapPanel";
+import { ROUTES } from "../../constants/routes";
+import { cancelAssistanceRequest, getAssistanceRequest } from "../../features/user/api/user-api";
+import EmergencyActionBar from "../../features/user/components/EmergencyActionBar";
+import StatusTimeline from "../../features/user/components/StatusTimeline";
+import { joinRequestRoom } from "../../services/socket-client";
 
-const STATUS_STEPS = [
-  "pending",
-  "broadcasted",
-  "accepted",
-  "mechanic_en_route",
-  "arrived",
-  "in_service",
-  "completed",
-];
+const fallbackMechanic = {
+  fullName: "Rahul Sharma",
+  shopName: "Rapid Road Assist",
+  rating: 4.9,
+  skills: ["Tire", "Battery"],
+};
 
 export default function RequestStatusPage() {
-  const { requestId } = useParams();
   const navigate = useNavigate();
+  const [request, setRequest] = useState(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem("sarthi_active_request")) || null;
+    } catch {
+      return null;
+    }
+  });
+  const [cancelling, setCancelling] = useState(false);
 
-  const [request, setRequest] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const requestId = request?._id || request?.id;
+  const status = request?.status || "pending";
+  const mechanic = request?.mechanic || fallbackMechanic;
 
   useEffect(() => {
-    if (!requestId) {
-      setError("Invalid request ID.");
-      setLoading(false);
-      return;
-    }
+    if (!requestId || requestId === "local-request") return;
+    joinRequestRoom(requestId);
 
-    let intervalId;
-
-    const fetchRequest = async () => {
-      try {
-        const response = await apiClient.get(
-          `/requests/${requestId}`
-        );
-
-        const requestData =
-          response.data?.request ||
-          response.data?.data ||
-          response.data;
-
-        if (!requestData) {
-          throw new Error(
-            "Request data unavailable"
-          );
-        }
-
-        setRequest(requestData);
-        setError("");
-      } catch (error) {
-        console.error(
-          "Failed to fetch request:",
-          error
-        );
-
-        setError(
-          "Unable to fetch request status."
-        );
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchRequest();
-
-    intervalId = setInterval(
-      fetchRequest,
-      5000
-    );
-
-    return () => {
-      if (intervalId) {
-        clearInterval(intervalId);
-      }
-    };
+    getAssistanceRequest(requestId)
+      .then((data) => {
+        setRequest(data);
+        sessionStorage.setItem("sarthi_active_request", JSON.stringify(data));
+      })
+      .catch((error) => console.error("Unable to refresh request", error));
   }, [requestId]);
 
-  const currentStep = useMemo(() => {
-    if (!request?.status) {
-      return -1;
-    }
-
-    return STATUS_STEPS.indexOf(
-      request.status
-    );
+  const summary = useMemo(() => {
+    const issue = request?.issueType?.replaceAll("_", " ") || "Roadside assistance";
+    return {
+      issue,
+      eta: request?.etaMinutes || 8,
+      address: request?.userAddress || "Live location shared",
+    };
   }, [request]);
 
-  const formatStatus = (status) => {
-    if (!status) {
-      return "Unknown";
-    }
-
-    return status.replaceAll(
-      "_",
-      " "
-    );
-  };
-
-  const getStatusBadgeVariant = (
-    status
-  ) => {
-    switch (status) {
-      case "completed":
-        return "success";
-
-      case "cancelled":
-        return "danger";
-
-      case "accepted":
-      case "mechanic_en_route":
-      case "arrived":
-      case "in_service":
-        return "info";
-
-      default:
-        return "default";
+  const cancelRequest = async () => {
+    if (!requestId) return;
+    setCancelling(true);
+    try {
+      if (requestId !== "local-request") {
+        await cancelAssistanceRequest(requestId, "Cancelled by user");
+      }
+      const updated = { ...request, status: "cancelled", cancellationReason: "Cancelled by user" };
+      setRequest(updated);
+      sessionStorage.setItem("sarthi_active_request", JSON.stringify(updated));
+    } catch (error) {
+      console.error("Cancel failed", error);
+    } finally {
+      setCancelling(false);
     }
   };
-
-  if (loading) {
-    return (
-      <Loader text="Loading request status..." />
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="min-h-screen bg-sarthi-900 px-4 py-6 pb-24 text-sarthi-200">
-        <EmptyState
-          title="Something Went Wrong"
-          subtitle={error}
-          action={
-            <Button
-              variant="primary"
-              onClick={() =>
-                window.location.reload()
-              }
-            >
-              Retry
-            </Button>
-          }
-        />
-
-        <BottomNav />
-      </div>
-    );
-  }
 
   if (!request) {
     return (
-      <div className="min-h-screen bg-sarthi-900 px-4 py-6 pb-24 text-sarthi-200">
-        <EmptyState
-          title="Request Not Found"
-          subtitle="We couldn’t locate this assistance request."
-          action={
-            <Button
-              variant="primary"
-              onClick={() =>
-                navigate(
-                  "/user/dashboard"
-                )
-              }
-            >
-              Return Home
-            </Button>
-          }
-        />
-
-        <BottomNav />
-      </div>
+      <main className="min-h-screen bg-[#0A0F18] px-4 py-6 text-white">
+        <div className="mx-auto max-w-3xl">
+          <Card className="text-center">
+            <h1 className="text-3xl font-black">No active request</h1>
+            <p className="mt-3 text-white/50">Start a rescue request to track mechanic dispatch here.</p>
+            <Button className="mt-6" onClick={() => navigate(ROUTES.USER.REQUEST_HELP)}>Request help</Button>
+          </Card>
+        </div>
+      </main>
     );
   }
 
   return (
-    <div className="min-h-screen bg-sarthi-900 px-4 py-6 pb-24 text-sarthi-200">
-      
-      {/* Header */}
-      <PageHeader
-        title="Roadside Help Status"
-        subtitle={`Request ID: ${requestId}`}
-      />
-
-      {/* Current Status */}
-      <Card className="mt-8">
-        <div className="flex items-center justify-between gap-4">
+    <main className="min-h-screen bg-[#0A0F18] px-4 pb-28 pt-5 text-white sm:px-6 lg:px-10">
+      <div className="mx-auto max-w-7xl">
+        <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div>
-            <h2 className="text-xl font-bold">
-              Current Status
-            </h2>
-
-            <p className="mt-2 text-lg capitalize text-sarthi-300">
-              {formatStatus(
-                request.status
-              )}
-            </p>
+            <p className="text-sm font-semibold uppercase tracking-[0.22em] text-[#30D158]">Live rescue tracker</p>
+            <h1 className="mt-2 text-4xl font-black capitalize sm:text-5xl">{summary.issue}</h1>
+            <p className="mt-2 text-white/50">{summary.address}</p>
           </div>
+          <Button variant="outline" onClick={() => navigate(ROUTES.USER.DASHBOARD)}>Dashboard</Button>
+        </header>
 
-          <Badge
-            variant={getStatusBadgeVariant(
-              request.status
-            )}
-          >
-            {formatStatus(
-              request.status
-            )}
-          </Badge>
-        </div>
-      </Card>
+        <section className="mt-6 grid gap-5 lg:grid-cols-[1fr_0.8fr]">
+          <MapPanel title="Mechanic en route" subtitle="Realtime map scaffold" />
 
-      {/* Progress Timeline */}
-      <Card className="mt-8">
-        <h3 className="text-xl font-semibold">
-          Progress Timeline
-        </h3>
+          <div className="space-y-5">
+            <Card>
+              <div className="flex items-center gap-3 text-[#30D158]">
+                <ShieldCheck />
+                <span className="font-bold">Verified mechanic</span>
+              </div>
+              <h2 className="mt-4 text-3xl font-black">{mechanic.fullName}</h2>
+              <p className="mt-2 text-white/45">{mechanic.shopName}</p>
+              <div className="mt-5 grid grid-cols-3 gap-3 text-sm text-white/55">
+                <span className="flex items-center gap-1"><Star size={15} className="text-[#FF9F0A]" /> {mechanic.rating}</span>
+                <span className="flex items-center gap-1"><Wrench size={15} /> {mechanic.skills?.[0]}</span>
+                <span className="flex items-center gap-1"><Clock3 size={15} /> {summary.eta} min</span>
+              </div>
+            </Card>
 
-        <div className="mt-6 space-y-4">
-          {STATUS_STEPS.map(
-            (step, index) => {
-              const completed =
-                index <=
-                currentStep;
+            <Card>
+              <h2 className="text-2xl font-black">Status timeline</h2>
+              <div className="mt-5">
+                <StatusTimeline status={status === "matched" ? "broadcasted" : status} />
+              </div>
+            </Card>
 
-              return (
-                <div
-                  key={step}
-                  className="flex items-center gap-4"
-                >
-                  <div
-                    className={`h-4 w-4 rounded-full ${
-                      completed
-                        ? "bg-green-500"
-                        : "bg-sarthi-600"
-                    }`}
-                  />
-
-                  <p
-                    className={`capitalize ${
-                      completed
-                        ? "text-sarthi-200"
-                        : "text-sarthi-400"
-                    }`}
-                  >
-                    {formatStatus(
-                      step
-                    )}
-                  </p>
-                </div>
-              );
-            }
-          )}
-        </div>
-      </Card>
-
-      {/* Mechanic */}
-      <Card className="mt-8">
-        <h3 className="text-xl font-semibold">
-          Assigned Mechanic
-        </h3>
-
-        {request.mechanicId ? (
-          <div className="mt-3">
-            <p className="text-sarthi-300">
-              Mechanic assigned and responding.
-            </p>
-
-            <p className="mt-2 text-sm text-sarthi-400">
-              Help is actively on the way.
-            </p>
+            <Card>
+              <h2 className="text-2xl font-black">Request controls</h2>
+              <div className="mt-5 grid gap-3 sm:grid-cols-2">
+                <Button variant="secondary">
+                  <PhoneCall size={17} />
+                  Call mechanic
+                </Button>
+                <Button variant="danger" disabled={cancelling || ["completed", "cancelled"].includes(status)} onClick={cancelRequest}>
+                  {cancelling ? "Cancelling..." : "Cancel request"}
+                </Button>
+              </div>
+            </Card>
           </div>
-        ) : (
-          <p className="mt-3 text-sarthi-400">
-            Searching for nearby verified mechanics...
-          </p>
-        )}
-      </Card>
+        </section>
+      </div>
 
-      {/* ETA */}
-      <Card className="mt-8">
-        <h3 className="text-xl font-semibold">
-          Estimated Arrival
-        </h3>
-
-        <p className="mt-3 text-lg text-sarthi-300">
-          {request.eta
-            ? `${request.eta} mins`
-            : "Calculating ETA..."}
-        </p>
-      </Card>
-
-      {/* SOS */}
-      <Card className="mt-8">
-        <h3 className="text-xl font-semibold">
-          Safety & Emergency
-        </h3>
-
-        <p className="mt-2 text-sarthi-400">
-          Stay visible, keep your phone accessible,
-          and use SOS if you feel unsafe.
-        </p>
-
-        <Button
-          variant="danger"
-          fullWidth
-          className="mt-6"
-          onClick={() =>
-            navigate("/user/sos")
-          }
-        >
-          Emergency SOS
-        </Button>
-      </Card>
-
-      <BottomNav />
-    </div>
+      <EmergencyActionBar
+        onSos={() => navigate(ROUTES.USER.SOS)}
+        onCall={() => {}}
+        onShare={() => {}}
+      />
+    </main>
   );
 }

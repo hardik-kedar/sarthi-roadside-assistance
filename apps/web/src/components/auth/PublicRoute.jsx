@@ -2,25 +2,18 @@ import { Navigate } from "react-router-dom";
 
 import { useAuthStore } from "../../store/auth-store";
 
-import { getRoleDashboardRoute } from "../../utils/role-redirect";
-
 export default function PublicRoute({
   children,
 }) {
   const {
     isAuthenticated,
-    user,
+    getDashboardRoute,
   } = useAuthStore();
 
-  if (
-    isAuthenticated &&
-    user?.role
-  ) {
+  if (isAuthenticated) {
     return (
       <Navigate
-        to={getRoleDashboardRoute(
-          user.role
-        )}
+        to={getDashboardRoute()}
         replace
       />
     );

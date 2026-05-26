@@ -1,127 +1,112 @@
-import { useNavigate } from "react-router-dom";
+import { BatteryCharging, Clock3, Fuel, LifeBuoy, MapPin, ShieldAlert, Wrench } from "lucide-react";
+import { Link, useNavigate } from "react-router-dom";
 
+import Button from "../../components/ui/Button";
+import Card from "../../components/ui/Card";
+import MapPanel from "../../components/ui/MapPanel";
+import StatCard from "../../components/ui/StatCard";
+import { ROUTES } from "../../constants/routes";
+import RequestCard from "../../features/user/components/RequestCard";
 import { useAuthStore } from "../../store/auth-store";
 
-import BottomNav from "../../components/ui/BottomNav";
-import PageHeader from "../../components/ui/PageHeader";
-import Card from "../../components/ui/Card";
-import Button from "../../components/ui/Button";
-
-const commonIssues = [
-  "Flat Tire",
-  "Battery Dead",
-  "Fuel Empty",
-  "Engine Issue",
-  "Towing",
-  "Other",
+const issueTypes = [
+  { label: "Flat tire", icon: Wrench },
+  { label: "Battery", icon: BatteryCharging },
+  { label: "Fuel", icon: Fuel },
+  { label: "SOS", icon: ShieldAlert },
 ];
 
 export default function UserDashboard() {
-  const logout = useAuthStore((state) => state.logout);
-
   const navigate = useNavigate();
+  const { phone, logout } = useAuthStore();
+  let activeRequest = null;
+
+  try {
+    activeRequest = JSON.parse(sessionStorage.getItem("sarthi_active_request"));
+  } catch {
+    activeRequest = null;
+  }
 
   const handleLogout = () => {
     logout();
-  };
-
-  const handleEmergencyHelp = () => {
-    navigate("/user/nearby-mechanics");
-  };
-
-  const handleSOS = () => {
-    navigate("/user/sos");
+    navigate(ROUTES.PUBLIC.LANDING);
   };
 
   return (
-    <div className="min-h-screen bg-sarthi-900 px-4 py-6 pb-24 text-sarthi-200">
-      
-      {/* Header */}
-      <PageHeader
-        title="Sarthi"
-        subtitle="Roadside Assistance Dashboard"
-        rightAction={
-          <Button
-            variant="outline"
-            className="px-4 py-2 text-sm"
-            onClick={handleLogout}
-          >
-            Logout
-          </Button>
-        }
-      />
+    <main className="min-h-screen bg-[#0A0F18] px-4 pb-28 pt-5 text-white sm:px-6 lg:px-10">
+      <div className="mx-auto max-w-7xl">
+        <header className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <p className="text-sm font-semibold uppercase tracking-[0.22em] text-[#30D158]">User command</p>
+            <h1 className="mt-2 text-4xl font-black tracking-tight sm:text-5xl">Rescue dashboard</h1>
+            <p className="mt-2 text-white/50">{phone || "Ready for emergency dispatch"}</p>
+          </div>
+          <Button variant="ghost" onClick={handleLogout}>Logout</Button>
+        </header>
 
-      {/* Main Emergency CTA */}
-      <Card className="mt-10">
-        <h2 className="text-2xl font-bold">
-          Need Immediate Help?
-        </h2>
+        <section className="mt-6 grid gap-4 sm:grid-cols-3">
+          <StatCard label="Avg ETA" value="8 min" tone="warning" icon={Clock3} />
+          <StatCard label="Verified mechanics" value="2.3k" tone="success" icon={LifeBuoy} />
+          <StatCard label="Coverage" value="24/7" icon={MapPin} />
+        </section>
 
-        <p className="mt-2 text-sarthi-400">
-          Connect instantly with nearby verified mechanics.
-        </p>
+        <section className="mt-6 grid gap-5 lg:grid-cols-[1.05fr_0.95fr]">
+          <Card className="p-6 sm:p-8">
+            <h2 className="text-3xl font-black sm:text-5xl">Need help now?</h2>
+            <p className="mt-4 max-w-xl text-white/55">
+              Start a roadside rescue request, share live location, and connect with verified mechanics nearby.
+            </p>
+            <div className="mt-7 grid gap-3 sm:grid-cols-2">
+              <Button onClick={() => navigate(ROUTES.USER.REQUEST_HELP)} fullWidth>
+                Need Help Now
+              </Button>
+              <Button variant="danger" onClick={() => navigate(ROUTES.USER.SOS)} fullWidth>
+                Emergency SOS
+              </Button>
+            </div>
 
-        <Button
-          variant="danger"
-          fullWidth
-          className="mt-6"
-          onClick={handleEmergencyHelp}
-        >
-          Need Help Now
-        </Button>
-      </Card>
+            <div className="mt-7 grid grid-cols-2 gap-3 sm:grid-cols-4">
+              {issueTypes.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <Link
+                    key={item.label}
+                    to={ROUTES.USER.REQUEST_HELP}
+                    className="rounded-2xl border border-white/10 bg-black/20 p-4 transition hover:border-[#FF9F0A]/50 hover:bg-white/[0.06]"
+                  >
+                    <Icon className="text-[#FF9F0A]" size={22} />
+                    <span className="mt-3 block text-sm font-bold">{item.label}</span>
+                  </Link>
+                );
+              })}
+            </div>
+          </Card>
 
-      {/* Common Issues */}
-      <section className="mt-8">
-        <h3 className="mb-4 text-xl font-semibold">
-          Common Issues
-        </h3>
+          <MapPanel title="Nearby rescue grid" subtitle="Live GPS scaffold" />
+        </section>
 
-        <div className="grid grid-cols-2 gap-4">
-          {commonIssues.map((issue) => (
-            <button
-              key={issue}
-              onClick={() =>
-                navigate(
-                  `/user/request-help?issue=${encodeURIComponent(
-                    issue
-                  )}`
-                )
-              }
-              className="rounded-2xl border border-sarthi-700 bg-sarthi-800 px-4 py-4 text-center text-sm font-medium transition hover:bg-sarthi-700"
-            >
-              {issue}
-            </button>
-          ))}
-        </div>
-      </section>
-
-      {/* Safety / SOS */}
-      <Card className="mt-10">
-        <h3 className="text-xl font-semibold">
-          Emergency SOS
-        </h3>
-
-        <p className="mt-2 text-sarthi-400">
-          Share live location with emergency contacts instantly.
-        </p>
-
-        <Button
-          variant="primary"
-          fullWidth
-          className="mt-6"
-          onClick={handleSOS}
-        >
-          Trigger SOS
-        </Button>
-      </Card>
-
-      {/* Footer Safety Note */}
-      <p className="mt-6 text-center text-sm text-sarthi-400">
-        Stay safe. Sarthi connects you with verified roadside help faster.
-      </p>
-
-      <BottomNav />
-    </div>
+        <section className="mt-6 grid gap-4 lg:grid-cols-3">
+          {activeRequest ? (
+            <RequestCard request={activeRequest} onOpen={() => navigate(ROUTES.USER.REQUEST_STATUS)} />
+          ) : (
+            <Card>
+              <p className="text-sm text-white/45">Active request</p>
+              <h3 className="mt-3 text-2xl font-black">No active rescue</h3>
+              <p className="mt-2 text-sm text-white/45">Your current request lifecycle will appear here.</p>
+            </Card>
+          )}
+          <Card>
+            <p className="text-sm text-white/45">Nearby mechanics</p>
+            <h3 className="mt-3 text-2xl font-black">Map/list ready</h3>
+            <p className="mt-2 text-sm text-white/45">Prepared for `/mechanics/nearby` integration.</p>
+          </Card>
+          <Card>
+            <p className="text-sm text-white/45">Safety</p>
+            <h3 className="mt-3 text-2xl font-black">SOS armed</h3>
+            <p className="mt-2 text-sm text-white/45">Emergency contacts and live-share hooks are ready.</p>
+          </Card>
+        </section>
+      </div>
+    </main>
   );
 }

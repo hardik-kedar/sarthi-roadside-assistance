@@ -10,6 +10,7 @@ const STORAGE_KEYS = {
 };
 
 export const storage = {
+  /* ACCESS TOKEN */
   getAccessToken() {
     return localStorage.getItem(
       STORAGE_KEYS.ACCESS_TOKEN
@@ -29,6 +30,7 @@ export const storage = {
     );
   },
 
+  /* REFRESH TOKEN */
   getRefreshToken() {
     return localStorage.getItem(
       STORAGE_KEYS.REFRESH_TOKEN
@@ -48,6 +50,7 @@ export const storage = {
     );
   },
 
+  /* USER */
   getUser() {
     const user =
       localStorage.getItem(
@@ -72,9 +75,58 @@ export const storage = {
     );
   },
 
+  /* SESSION */
+  getSession() {
+    const user = this.getUser();
+
+    const accessToken =
+      this.getAccessToken();
+
+    const refreshToken =
+      this.getRefreshToken();
+
+    if (
+      !user &&
+      !accessToken &&
+      !refreshToken
+    ) {
+      return null;
+    }
+
+    return {
+      user,
+
+      email: user?.email || "",
+
+      role: user?.role || "",
+
+      accessToken:
+        accessToken || "",
+
+      refreshToken:
+        refreshToken || "",
+    };
+  },
+
+  setSession(session) {
+    this.setAccessToken(
+      session.accessToken
+    );
+
+    this.setRefreshToken(
+      session.refreshToken
+    );
+
+    this.setUser(
+      session.user
+    );
+  },
+
   clearSession() {
     this.removeAccessToken();
+
     this.removeRefreshToken();
+
     this.removeUser();
   },
 };

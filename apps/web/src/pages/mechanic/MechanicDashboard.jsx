@@ -1,381 +1,145 @@
-import { useEffect, useState } from "react";
+import { IndianRupee, MapPinned, Radio, Wrench } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 
-import apiClient from "../../services/api-client";
+import Button from "../../components/ui/Button";
+import Card from "../../components/ui/Card";
+import MapPanel from "../../components/ui/MapPanel";
+import { ROUTES } from "../../constants/routes";
+import {
+  acceptJob,
+  fetchMechanicJobs,
+  fetchMechanicProfile,
+  updateMechanicAvailability,
+} from "../../features/mechanic/api/mechanic-api";
+import AvailabilityToggle from "../../features/mechanic/components/AvailabilityToggle";
+import EmergencyJobBanner from "../../features/mechanic/components/EmergencyJobBanner";
+import JobCard from "../../features/mechanic/components/JobCard";
+import MechanicStatsPanel from "../../features/mechanic/components/MechanicStatsPanel";
 import { useAuthStore } from "../../store/auth-store";
 
-import PageHeader from "../../components/ui/PageHeader";
-import Card from "../../components/ui/Card";
-import Button from "../../components/ui/Button";
-import Badge from "../../components/ui/Badge";
-import Loader from "../../components/ui/Loader";
-import EmptyState from "../../components/ui/EmptyState";
-import MechanicBottomNav from "../../components/ui/MechanicBottomNav";
 export default function MechanicDashboard() {
-  const logout = useAuthStore(
-    (state) => state.logout
-  );
-
-  const [loading, setLoading] =
-    useState(true);
-
-  const [available, setAvailable] =
-    useState(false);
-
-  const [incomingRequests, setIncomingRequests] =
-    useState([]);
-
-  const [activeRequest, setActiveRequest] =
-    useState(null);
-
-  const [earnings, setEarnings] =
-    useState(0);
+  const navigate = useNavigate();
+  const logout = useAuthStore((state) => state.logout);
+  const [isOnline, setIsOnline] = useState(false);
+  const [availabilityLoading, setAvailabilityLoading] = useState(false);
+  const [jobs, setJobs] = useState([]);
+  const [profile, setProfile] = useState(null);
 
   useEffect(() => {
-    const fetchMechanicDashboard =
-      async () => {
-        try {
-          const [
-            mechanicProfile,
-            requestsResponse,
-          ] = await Promise.all([
-            apiClient.get(
-              "/mechanics/me"
-            ),
-
-            apiClient.get(
-              "/mechanics/requests"
-            ),
-          ]);
-
-          const mechanic =
-            mechanicProfile.data?.mechanic ||
-            mechanicProfile.data?.data ||
-            mechanicProfile.data;
-
-          const requests =
-            requestsResponse.data?.requests ||
-            requestsResponse.data?.data ||
-            requestsResponse.data ||
-            [];
-
-          setAvailable(
-            mechanic?.availability ||
-              false
-          );
-
-          setIncomingRequests(
-            requests.filter(
-              (req) =>
-                req.status ===
-                "broadcasted"
-            )
-          );
-
-          const currentActive =
-            requests.find(
-              (req) =>
-                [
-                  "accepted",
-                  "mechanic_en_route",
-                  "arrived",
-                  "in_service",
-                ].includes(
-                  req.status
-                )
-            ) || null;
-
-          setActiveRequest(
-            currentActive
-          );
-
-          setEarnings(
-            mechanic?.todayEarnings ||
-              0
-          );
-        } catch (error) {
-          console.error(
-            "Failed to fetch mechanic dashboard:",
-            error
-          );
-        } finally {
-          setLoading(false);
-        }
-      };
-
-    fetchMechanicDashboard();
+    Promise.all([fetchMechanicProfile().catch(() => null), fetchMechanicJobs()]).then(([profileData, jobsData]) => {
+      setProfile(profileData);
+      setIsOnline(Boolean(profileData?.availability?.isOnline));
+      setJobs(Array.isArray(jobsData) ? jobsData : []);
+    });
   }, []);
 
-  const toggleAvailability =
-    async () => {
-      try {
-        const newAvailability =
-          !available;
+  const incomingJobs = jobs.filter((job) => ["new", "broadcasted"].includes(job.status));
+  const activeJob = jobs.find((job) => ["accepted", "mechanic_en_route", "arrived", "in_service"].includes(job.status));
+  const emergencyJob = incomingJobs.find((job) => job.emergencyPriority);
 
-        await apiClient.patch(
-          "/mechanics/me",
-          {
-            availability:
-              newAvailability,
-          }
-        );
+  const stats = useMemo(
+    () => ({
+      incoming: incomingJobs.length,
+      completed: profile?.earnings?.completedJobs || 37,
+      rating: profile?.reviewAverage || "4.8",
+      avgEta: "11m",
+    }),
+    [incomingJobs.length, profile]
+  );
 
-        setAvailable(
-          newAvailability
-        );
-      } catch (error) {
-        console.error(
-          "Failed to update availability:",
-          error
-        );
-      }
-    };
+  const toggleAvailability = async () => {
+    const next = !isOnline;
+    setAvailabilityLoading(true);
+    setIsOnline(next);
+    try {
+      await updateMechanicAvailability({ isOnline: next });
+    } catch (error) {
+      console.error("Availability update failed", error);
+      setIsOnline(!next);
+    } finally {
+      setAvailabilityLoading(false);
+    }
+  };
 
-  const handleAcceptRequest =
-    async (requestId) => {
-      try {
-        await apiClient.post(
-          `/requests/${requestId}/accept`
-        );
+  const handleAccept = async (job) => {
+    setJobs((current) => current.map((item) => (item._id === job._id ? { ...item, status: "accepted" } : item)));
+    try {
+      await acceptJob(job._id);
+    } catch (error) {
+      console.error("Accept failed", error);
+    }
+  };
 
-        window.location.reload();
-      } catch (error) {
-        console.error(
-          "Failed to accept request:",
-          error
-        );
-      }
-    };
-
-  const handleUpdateStatus =
-    async (status) => {
-      if (!activeRequest) {
-        return;
-      }
-
-      try {
-        await apiClient.patch(
-          `/requests/${activeRequest._id}/status`,
-          {
-            status,
-          }
-        );
-
-        window.location.reload();
-      } catch (error) {
-        console.error(
-          "Failed to update request status:",
-          error
-        );
-      }
-    };
-
-  if (loading) {
-    return (
-      <Loader text="Loading mechanic dashboard..." />
-    );
-  }
+  const handleLogout = () => {
+    logout();
+    navigate(ROUTES.PUBLIC.LANDING);
+  };
 
   return (
-    <div className="min-h-screen bg-sarthi-900 px-4 py-6 pb-24 text-sarthi-200">
-      
-      {/* Header */}
-      <PageHeader
-        title="Mechanic Dashboard"
-        subtitle="Manage availability, incoming jobs, active requests, and earnings."
-        rightAction={
-          <Button
-            variant="outline"
-            className="px-4 py-2 text-sm"
-            onClick={logout}
-          >
-            Logout
-          </Button>
-        }
-      />
-
-      {/* Availability */}
-      <Card className="mt-8">
-        <div className="flex items-center justify-between gap-4">
+    <main className="min-h-screen bg-[#0A0F18] px-4 pb-28 pt-5 text-white sm:px-6 lg:px-10">
+      <div className="mx-auto max-w-7xl">
+        <header className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 className="text-xl font-bold">
-              Availability Status
-            </h2>
-
-            <p className="mt-2 text-sarthi-400">
-              Control whether you are visible for roadside requests.
-            </p>
+            <p className="text-sm font-semibold uppercase tracking-[0.22em] text-[#FF9F0A]">Mechanic command center</p>
+            <h1 className="mt-2 text-4xl font-black tracking-tight sm:text-5xl">Service console</h1>
+            <p className="mt-2 text-white/50">Go online, catch emergency jobs, navigate, complete, and earn.</p>
           </div>
+          <div className="flex gap-2">
+            <AvailabilityToggle online={isOnline} loading={availabilityLoading} onToggle={toggleAvailability} />
+            <Button variant="ghost" onClick={handleLogout}>Logout</Button>
+          </div>
+        </header>
 
-          <Badge
-            variant={
-              available
-                ? "success"
-                : "default"
-            }
-          >
-            {available
-              ? "Online"
-              : "Offline"}
-          </Badge>
+        <div className="mt-6">
+          <EmergencyJobBanner job={emergencyJob} onAccept={handleAccept} onReject={(job) => setJobs((current) => current.filter((item) => item._id !== job._id))} />
         </div>
 
-        <Button
-          fullWidth
-          className="mt-6"
-          variant={
-            available
-              ? "outline"
-              : "primary"
-          }
-          onClick={
-            toggleAvailability
-          }
-        >
-          {available
-            ? "Go Offline"
-            : "Go Online"}
-        </Button>
-      </Card>
+        <div className="mt-6">
+          <MechanicStatsPanel stats={stats} />
+        </div>
 
-      {/* Active Job */}
-      <div className="mt-8">
-        <h3 className="mb-4 text-xl font-semibold">
-          Active Job
-        </h3>
-
-        {activeRequest ? (
-          <Card>
-            <p className="text-lg font-bold">
-              {activeRequest.issueType}
-            </p>
-
-            <p className="mt-2 text-sarthi-400 capitalize">
-              Status:{" "}
-              {activeRequest.status.replaceAll(
-                "_",
-                " "
-              )}
-            </p>
-
-            <div className="mt-6 grid grid-cols-2 gap-3">
-              <Button
-                variant="primary"
-                onClick={() =>
-                  handleUpdateStatus(
-                    "mechanic_en_route"
-                  )
-                }
-              >
-                En Route
-              </Button>
-
-              <Button
-                variant="primary"
-                onClick={() =>
-                  handleUpdateStatus(
-                    "arrived"
-                  )
-                }
-              >
-                Arrived
-              </Button>
-
-              <Button
-                variant="primary"
-                onClick={() =>
-                  handleUpdateStatus(
-                    "in_service"
-                  )
-                }
-              >
-                Start Service
-              </Button>
-
-              <Button
-                variant="danger"
-                onClick={() =>
-                  handleUpdateStatus(
-                    "completed"
-                  )
-                }
-              >
-                Complete
-              </Button>
-            </div>
-          </Card>
-        ) : (
-          <EmptyState
-            title="No Active Job"
-            subtitle="You currently have no assigned roadside assistance request."
-          />
-        )}
-      </div>
-
-      {/* Incoming Requests */}
-      <div className="mt-8">
-        <h3 className="mb-4 text-xl font-semibold">
-          Incoming Requests
-        </h3>
-
-        {incomingRequests.length ===
-        0 ? (
-          <EmptyState
-            title="No Incoming Requests"
-            subtitle="New roadside requests will appear here when available."
-          />
-        ) : (
-          <div className="space-y-4">
-            {incomingRequests.map(
-              (request) => (
-                <Card
-                  key={
-                    request._id
-                  }
-                >
-                  <h4 className="text-lg font-bold">
-                    {
-                      request.issueType
-                    }
-                  </h4>
-
-                  <p className="mt-2 text-sarthi-400">
-                    Nearby roadside assistance request
-                  </p>
-
-                  <Button
-                    variant="primary"
-                    fullWidth
-                    className="mt-4"
-                    onClick={() =>
-                      handleAcceptRequest(
-                        request._id
-                      )
-                    }
-                  >
-                    Accept Request
-                  </Button>
-                </Card>
-              )
+        <section className="mt-6 grid gap-5 lg:grid-cols-[0.95fr_1.05fr]">
+          <div className="space-y-5">
+            {activeJob ? (
+              <JobCard job={activeJob} active onStatus={(status) => setJobs((current) => current.map((item) => (item._id === activeJob._id ? { ...item, status } : item)))} />
+            ) : (
+              <Card className="p-6 sm:p-8">
+                <Radio className="text-white/35" size={34} />
+                <h2 className="mt-4 text-3xl font-black">Job queue</h2>
+                <p className="mt-3 text-white/55">Nearby broadcasted requests appear here through Socket.IO request alerts.</p>
+                <div className="mt-6 grid gap-3 sm:grid-cols-2">
+                  <Link to={ROUTES.MECHANIC.JOBS}><Button fullWidth variant="secondary">View jobs</Button></Link>
+                  <Link to={ROUTES.MECHANIC.PROFILE}><Button fullWidth variant="outline">Profile</Button></Link>
+                </div>
+              </Card>
             )}
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Card>
+                <Wrench className="text-[#FF9F0A]" />
+                <h3 className="mt-4 text-xl font-black">Skills</h3>
+                <p className="mt-2 text-sm text-white/45">{profile?.skills?.join(", ") || "Tire, battery, towing, fuel"}</p>
+              </Card>
+              <Card>
+                <IndianRupee className="text-[#30D158]" />
+                <h3 className="mt-4 text-xl font-black">Today</h3>
+                <p className="mt-2 text-3xl font-black">₹{profile?.earnings?.today || 1850}</p>
+              </Card>
+            </div>
           </div>
-        )}
+
+          <MapPanel title="Route-to-customer staging" subtitle={isOnline ? "Live location ready" : "Go online to share location"} />
+        </section>
+
+        <section className="mt-6">
+          <Card>
+            <MapPinned className="text-[#30D158]" />
+            <h3 className="mt-4 text-xl font-black">Service radius</h3>
+            <p className="mt-2 text-sm text-white/45">{profile?.serviceRadius || 8} km geofenced matching radius with skill-based priority.</p>
+          </Card>
+        </section>
       </div>
-
-      {/* Earnings */}
-      <Card className="mt-8">
-        <h3 className="text-xl font-semibold">
-          Today’s Earnings
-        </h3>
-
-        <p className="mt-3 text-3xl font-bold">
-          ₹{earnings}
-        </p>
-
-        <p className="mt-2 text-sarthi-400">
-          Completed roadside assistance jobs today.
-        </p>
-      </Card>
-      <MechanicBottomNav />
-    </div>
+    </main>
   );
 }

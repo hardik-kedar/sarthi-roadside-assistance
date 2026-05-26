@@ -1,20 +1,43 @@
-import mongoose from 'mongoose';
+import { Router } from 'express';
 
-const otpSessionSchema = new mongoose.Schema(
-  {
-    phone: { type: String, required: true, index: true },
-    otpHash: { type: String, required: true },
-    role: {
-      type: String,
-      enum: ['user', 'mechanic', 'admin'],
-      required: true,
-      index: true
-    },
-    attempts: { type: Number, default: 0 },
-    expiresAt: { type: Date, required: true, index: { expires: 0 } },
-    consumedAt: { type: Date }
-  },
-  { timestamps: true }
+import { validateRequest } from '../../middlewares/validate-request.js';
+
+import {
+  login,
+  logout,
+  refreshToken,
+  register,
+} from './auth.controller.js';
+
+import {
+  loginSchema,
+  logoutSchema,
+  refreshTokenSchema,
+  registerSchema,
+} from './auth.validation.js';
+
+export const authRouter = Router();
+
+authRouter.post(
+  '/register',
+  validateRequest(registerSchema),
+  register
 );
 
-export const OtpSession = mongoose.model('OtpSession', otpSessionSchema);
+authRouter.post(
+  '/login',
+  validateRequest(loginSchema),
+  login
+);
+
+authRouter.post(
+  '/logout',
+  validateRequest(logoutSchema),
+  logout
+);
+
+authRouter.post(
+  '/refresh',
+  validateRequest(refreshTokenSchema),
+  refreshToken
+);

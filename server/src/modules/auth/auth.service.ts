@@ -6,9 +6,8 @@ import { ROLES, type Role } from '../../constants/roles.js';
 import { env } from '../../config/env.js';
 import { signAccessToken } from '../../config/jwt.js';
 import { ApiError } from '../../utils/api-error.js';
+
 import { User } from '../users/user.model.js';
-import { OtpSession } from './auth.model.js';
-import { mockOtpProvider } from './otp.provider.js';
 import { RefreshToken } from './refresh-token.model.js';
 
 interface AuthRequestMeta {
@@ -16,13 +15,17 @@ interface AuthRequestMeta {
   userAgent?: string | string[];
 }
 
-interface RequestOtpPayload {
-  phone: string;
+interface RegisterPayload {
+  name: string;
+  email: string;
+  password: string;
   role: Role;
 }
 
-interface VerifyOtpPayload extends RequestOtpPayload {
-  otp: string;
+interface LoginPayload {
+  email: string;
+  password: string;
+  role: Role;
 }
 
 interface TokenRecord {
@@ -34,277 +37,478 @@ interface TokenRecord {
   revokedAt?: Date;
   revokedReason?: string;
   replacedByTokenId?: unknown;
+
   save(): Promise<unknown>;
 }
 
 interface AuthIdentity {
   _id: { toString(): string };
-  phone: string;
+
+  name: string;
+
+  email: string;
+
+  password: string;
+
   role: Role;
-  name?: string;
-  vehicleType?: string;
-  vehicleNumber?: string;
+
+  isBlocked?: boolean;
 }
 
-const OTP_HASH_ROUNDS = 10;
+const SALT_ROUNDS = 10;
+
 const REFRESH_TOKEN_HASH_ROUNDS = 12;
 
-export async function requestOtp(payload: RequestOtpPayload, _meta: AuthRequestMeta = {}) {
-  const phone = normalizePhone(payload.phone);
-  const role = payload.role;
+export async function register(
+  payload: RegisterPayload
+) {
+  const email = normalizeEmail(
+    payload.email
+  );
 
-  await enforceOtpCooldown(phone, role);
+  const existingUser =
+    await User.findOne({
+      email,
+    });
 
-  const challenge = await mockOtpProvider.generate(phone);
-  const otpHash = await bcrypt.hash(challenge.otp, OTP_HASH_ROUNDS);
+  if (existingUser) {
+    throw new ApiError(
+      409,
+      'Email already registered'
+    );
+  }
 
-  await OtpSession.create({
-    phone,
-    role,
-    otpHash,
-    attempts: 0,
-    expiresAt: challenge.expiresAt
+  if (payload.role === ROLES.ADMIN) {
+    throw new ApiError(
+      403,
+      'Admin accounts cannot be self-created'
+    );
+  }
+
+  const hashedPassword =
+    await bcrypt.hash(
+      payload.password,
+      SALT_ROUNDS
+    );
+
+  const user = await User.create({
+    name: payload.name,
+    email,
+    password: hashedPassword,
+    role: payload.role,
+    lastLoginAt: new Date(),
   });
 
-  await mockOtpProvider.deliver(challenge);
+  return serializeUser(
+    toAuthIdentity(user)
+  );
+}
+
+export async function login(
+  payload: LoginPayload,
+  meta: AuthRequestMeta = {}
+) {
+  const email = normalizeEmail(
+    payload.email
+  );
+
+  const user = await User.findOne({
+    email,
+  });
+
+  if (!user) {
+    throw new ApiError(
+      401,
+      'Invalid email or password'
+    );
+  }
+
+  if (user.role !== payload.role) {
+    throw new ApiError(
+      401,
+      'Invalid role selected'
+    );
+  }
+
+  if (user.isBlocked) {
+    throw new ApiError(
+      403,
+      'Account is blocked'
+    );
+  }
+
+  const isPasswordValid =
+    await bcrypt.compare(
+      payload.password,
+      user.password
+    );
+
+  if (!isPasswordValid) {
+    throw new ApiError(
+      401,
+      'Invalid email or password'
+    );
+  }
+
+  user.lastLoginAt =
+    new Date();
+
+  await user.save();
+
+  const identity =
+    toAuthIdentity(user);
+
+  const tokens =
+    await issueSessionTokens(
+      identity,
+      meta
+    );
 
   return {
-    delivery: 'mock',
-    expiresAt: challenge.expiresAt,
-    resendAfterSeconds: env.OTP_RESEND_COOLDOWN_SECONDS
+    user: serializeUser(
+      identity
+    ),
+
+    ...tokens,
   };
 }
 
-export async function verifyOtp(payload: VerifyOtpPayload, meta: AuthRequestMeta = {}) {
-  const phone = normalizePhone(payload.phone);
-  const role = payload.role;
-  const session = await getActiveOtpSession(phone, role);
+export async function refreshSession(
+  refreshToken: string,
+  meta: AuthRequestMeta = {}
+) {
+  const currentToken =
+    await verifyRefreshToken(
+      refreshToken
+    );
 
-  if (!session) {
-    throw new ApiError(401, 'OTP is invalid or expired');
+  const user =
+    await User.findById(
+      currentToken.userId
+    );
+
+  if (
+    !user ||
+    user.isBlocked
+  ) {
+    throw new ApiError(
+      401,
+      'Session is no longer valid'
+    );
   }
 
-  if (session.attempts >= env.OTP_MAX_ATTEMPTS) {
-    throw new ApiError(429, 'OTP attempt limit exceeded');
-  }
+  currentToken.revokedAt =
+    new Date();
 
-  const isValid = await bcrypt.compare(payload.otp, session.otpHash);
+  currentToken.revokedReason =
+    'rotated';
 
-  if (!isValid) {
-    session.attempts += 1;
-    await session.save();
-    throw new ApiError(401, 'OTP is invalid or expired');
-  }
+  const identity =
+    toAuthIdentity(user);
 
-  session.consumedAt = new Date();
-  await session.save();
+  const nextToken =
+    await createRefreshToken(
+      identity._id.toString(),
+      identity.role,
+      meta,
+      currentToken.familyId
+    );
 
-  const user = await findOrCreateIdentity(phone, role);
-  const identity = toAuthIdentity(user);
-  const tokens = await issueSessionTokens(identity, meta);
+  currentToken.replacedByTokenId =
+    nextToken.id;
 
-  return {
-    user: serializeUser(identity),
-    ...tokens
-  };
-}
-
-export async function refreshSession(refreshToken: string, meta: AuthRequestMeta = {}) {
-  const currentToken = await verifyRefreshToken(refreshToken);
-  const user = await User.findById(currentToken.userId);
-
-  if (!user || user.isBlocked) {
-    throw new ApiError(401, 'Session is no longer valid');
-  }
-
-  currentToken.revokedAt = new Date();
-  currentToken.revokedReason = 'rotated';
-
-  const identity = toAuthIdentity(user);
-  const nextToken = await createRefreshToken(identity._id.toString(), identity.role, meta, currentToken.familyId);
-  currentToken.replacedByTokenId = nextToken.id;
   await currentToken.save();
 
   return {
-    user: serializeUser(identity),
-    accessToken: signAccessToken({ sub: identity._id.toString(), role: identity.role }),
-    refreshToken: nextToken.token,
-    tokenType: 'Bearer',
-    expiresIn: env.JWT_ACCESS_EXPIRES_IN
+    user: serializeUser(
+      identity
+    ),
+
+    accessToken:
+      signAccessToken({
+        sub:
+          identity._id.toString(),
+
+        role:
+          identity.role,
+      }),
+
+    refreshToken:
+      nextToken.token,
+
+    tokenType:
+      'Bearer',
+
+    expiresIn:
+      env.JWT_ACCESS_EXPIRES_IN,
   };
 }
 
-export async function logout(refreshToken?: string) {
+export async function logout(
+  refreshToken?: string
+) {
   if (!refreshToken) {
     return;
   }
 
   try {
-    const token = await verifyRefreshToken(refreshToken);
-    token.revokedAt = new Date();
-    token.revokedReason = 'logout';
+    const token =
+      await verifyRefreshToken(
+        refreshToken
+      );
+
+    token.revokedAt =
+      new Date();
+
+    token.revokedReason =
+      'logout';
+
     await token.save();
   } catch {
-    // Logout is intentionally idempotent.
+    // idempotent
   }
 }
 
-async function enforceOtpCooldown(phone: string, role: Role) {
-  const latestSession = await OtpSession.findOne({ phone, role, consumedAt: { $exists: false } }).sort({
-    createdAt: -1
-  });
-
-  if (!latestSession?.createdAt) {
-    return;
-  }
-
-  const cooldownEndsAt = new Date(latestSession.createdAt).getTime() + env.OTP_RESEND_COOLDOWN_SECONDS * 1000;
-
-  if (Date.now() < cooldownEndsAt) {
-    throw new ApiError(429, 'Please wait before requesting another OTP');
-  }
-}
-
-async function getActiveOtpSession(phone: string, role: Role) {
-  return OtpSession.findOne({
-    phone,
-    role,
-    consumedAt: { $exists: false },
-    expiresAt: { $gt: new Date() }
-  }).sort({ createdAt: -1 });
-}
-
-async function findOrCreateIdentity(phone: string, role: Role) {
-  const existingUser = await User.findOne({ phone });
-
-  if (existingUser) {
-    if (existingUser.role !== role) {
-      throw new ApiError(409, 'Phone number is already registered with another role');
-    }
-
-    if (existingUser.isBlocked) {
-      throw new ApiError(403, 'Account is blocked');
-    }
-
-    existingUser.lastLoginAt = new Date();
-    await existingUser.save();
-    return existingUser;
-  }
-
-  if (role === ROLES.ADMIN) {
-    throw new ApiError(403, 'Admin accounts must be provisioned before login');
-  }
-
-  return User.create({
-    phone,
-    role,
-    lastLoginAt: new Date()
-  });
-}
-
-async function issueSessionTokens(user: AuthIdentity, meta: AuthRequestMeta) {
-  const refreshToken = await createRefreshToken(user._id.toString(), user.role, meta);
+async function issueSessionTokens(
+  user: AuthIdentity,
+  meta: AuthRequestMeta
+) {
+  const refreshToken =
+    await createRefreshToken(
+      user._id.toString(),
+      user.role,
+      meta
+    );
 
   return {
-    accessToken: signAccessToken({ sub: user._id.toString(), role: user.role }),
-    refreshToken: refreshToken.token,
-    tokenType: 'Bearer',
-    expiresIn: env.JWT_ACCESS_EXPIRES_IN
+    accessToken:
+      signAccessToken({
+        sub:
+          user._id.toString(),
+
+        role:
+          user.role,
+      }),
+
+    refreshToken:
+      refreshToken.token,
+
+    tokenType:
+      'Bearer',
+
+    expiresIn:
+      env.JWT_ACCESS_EXPIRES_IN,
   };
 }
 
-async function createRefreshToken(userId: string, _role: Role, meta: AuthRequestMeta, familyId: string = randomUUID()) {
-  const secret = randomBytes(48).toString('base64url');
-  const tokenHash = await bcrypt.hash(secret, REFRESH_TOKEN_HASH_ROUNDS);
-  const expiresAt = getRefreshTokenExpiry();
-  const tokenRecord = new RefreshToken({
-    userId,
-    tokenHash,
-    familyId,
-    expiresAt,
-    userAgent: normalizeUserAgent(meta.userAgent),
-    ipAddress: meta.ipAddress
-  });
+async function createRefreshToken(
+  userId: string,
+  _role: Role,
+  meta: AuthRequestMeta,
+  familyId: string =
+    randomUUID()
+) {
+  const secret =
+    randomBytes(48).toString(
+      'base64url'
+    );
+
+  const tokenHash =
+    await bcrypt.hash(
+      secret,
+      REFRESH_TOKEN_HASH_ROUNDS
+    );
+
+  const expiresAt =
+    getRefreshTokenExpiry();
+
+  const tokenRecord =
+    new RefreshToken({
+      userId,
+      tokenHash,
+      familyId,
+      expiresAt,
+
+      userAgent:
+        normalizeUserAgent(
+          meta.userAgent
+        ),
+
+      ipAddress:
+        meta.ipAddress,
+    });
 
   await tokenRecord.save();
 
   return {
     id: tokenRecord._id,
-    token: `${tokenRecord._id.toString()}.${secret}`
+
+    token:
+      `${tokenRecord._id.toString()}.${secret}`,
   };
 }
 
-async function verifyRefreshToken(refreshToken: string): Promise<TokenRecord> {
-  const [tokenId, secret] = refreshToken.split('.');
+async function verifyRefreshToken(
+  refreshToken: string
+): Promise<TokenRecord> {
+  const [tokenId, secret] =
+    refreshToken.split('.');
 
   if (!tokenId || !secret) {
-    throw new ApiError(401, 'Invalid refresh token');
+    throw new ApiError(
+      401,
+      'Invalid refresh token'
+    );
   }
 
-  const token = (await RefreshToken.findById(tokenId)) as TokenRecord | null;
+  const token =
+    (await RefreshToken.findById(
+      tokenId
+    )) as TokenRecord | null;
 
-  if (!token || token.revokedAt || token.expiresAt <= new Date()) {
-    throw new ApiError(401, 'Invalid refresh token');
+  if (
+    !token ||
+    token.revokedAt ||
+    token.expiresAt <=
+      new Date()
+  ) {
+    throw new ApiError(
+      401,
+      'Invalid refresh token'
+    );
   }
 
-  const isValid = await bcrypt.compare(secret, token.tokenHash);
+  const isValid =
+    await bcrypt.compare(
+      secret,
+      token.tokenHash
+    );
 
   if (!isValid) {
-    token.revokedAt = new Date();
-    token.revokedReason = 'reuse_detected';
+    token.revokedAt =
+      new Date();
+
+    token.revokedReason =
+      'reuse_detected';
+
     await token.save();
-    throw new ApiError(401, 'Invalid refresh token');
+
+    throw new ApiError(
+      401,
+      'Invalid refresh token'
+    );
   }
 
   return token;
 }
 
-function serializeUser(user: AuthIdentity) {
+function serializeUser(
+  user: AuthIdentity
+) {
   return {
-    id: user._id.toString(),
-    phone: user.phone,
-    role: user.role,
-    name: user.name ?? null,
-    vehicleType: user.vehicleType ?? null,
-    vehicleNumber: user.vehicleNumber ?? null
+    id:
+      user._id.toString(),
+
+    name:
+      user.name,
+
+    email:
+      user.email,
+
+    role:
+      user.role,
   };
 }
 
-function toAuthIdentity(user: unknown): AuthIdentity {
-  const data = user as AuthIdentity;
+function toAuthIdentity(
+  user: unknown
+): AuthIdentity {
+  const data =
+    user as AuthIdentity;
 
   return {
-    _id: data._id,
-    phone: data.phone,
-    role: data.role as Role,
-    name: data.name,
-    vehicleType: data.vehicleType,
-    vehicleNumber: data.vehicleNumber
+    _id:
+      data._id,
+
+    name:
+      data.name,
+
+    email:
+      data.email,
+
+    password:
+      data.password,
+
+    role:
+      data.role as Role,
+
+    isBlocked:
+      data.isBlocked,
   };
 }
 
-function normalizePhone(phone: string) {
-  return phone.trim().replace(/\s+/g, '');
+function normalizeEmail(
+  email: string
+) {
+  return email
+    .trim()
+    .toLowerCase();
 }
 
-function normalizeUserAgent(userAgent?: string | string[]) {
-  return Array.isArray(userAgent) ? userAgent.join(', ') : userAgent;
+function normalizeUserAgent(
+  userAgent?:
+    | string
+    | string[]
+) {
+  return Array.isArray(
+    userAgent
+  )
+    ? userAgent.join(', ')
+    : userAgent;
 }
 
 function getRefreshTokenExpiry() {
-  const match = env.JWT_REFRESH_EXPIRES_IN.match(/^(\d+)([dhm])$/);
+  const match =
+    env.JWT_REFRESH_EXPIRES_IN.match(
+      /^(\d+)([dhm])$/
+    );
 
   if (!match) {
-    return new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+    return new Date(
+      Date.now() +
+        30 *
+          24 *
+          60 *
+          60 *
+          1000
+    );
   }
 
-  const amount = Number(match[1]);
+  const amount = Number(
+    match[1]
+  );
+
   const unit = match[2];
+
   const multipliers = {
-    d: 24 * 60 * 60 * 1000,
-    h: 60 * 60 * 1000,
-    m: 60 * 1000
+    d:
+      24 *
+      60 *
+      60 *
+      1000,
+
+    h:
+      60 * 60 * 1000,
+
+    m:
+      60 * 1000,
   };
 
-  return new Date(Date.now() + amount * multipliers[unit as keyof typeof multipliers]);
+  return new Date(
+    Date.now() +
+      amount *
+        multipliers[
+          unit as keyof typeof multipliers
+        ]
+  );
 }

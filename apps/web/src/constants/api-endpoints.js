@@ -1,7 +1,7 @@
 export const API_ENDPOINTS = {
   AUTH: {
-    REQUEST_OTP: "/auth/request-otp",
-    VERIFY_OTP: "/auth/verify-otp",
+    REQUEST_OTP: "/auth/otp/request",
+    VERIFY_OTP: "/auth/otp/verify",
     LOGOUT: "/auth/logout",
     REFRESH: "/auth/refresh",
   },
